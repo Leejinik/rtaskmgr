@@ -8,3 +8,8 @@ frontend/dist
 # QA scratch harness / artifacts
 /_qa.exe
 /_qa/
+
+# OQT-323 os check: DevOps script holds plaintext DB passwords, real reports hold
+# hosts/addresses - this repo is public, keep both out of git.
+
+/internal/oscheck/testdata/private/

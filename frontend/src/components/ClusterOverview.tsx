@@ -7,6 +7,7 @@ import ContextMenu from "./ContextMenu";
 import LogCollectView, { LogCollectProgress, LogCollectTaskReq } from "./LogCollectView";
 import GcTrendView from "./GcTrendView";
 import CapCheckView from "./CapCheckView";
+import OsCheckView from "./OsCheckView";
 
 const REFRESH_OPTS = [1, 2, 3, 5, 10, 15, 20, 30, 60];
 
@@ -304,7 +305,7 @@ export default function ClusterOverview({
   capturing, clusterId, logCollect,
 }: Props) {
   const connectedCount = hosts.filter((h) => status[h.id]?.state === "streaming").length;
-  const [mode, setMode] = useState<"summary" | "proc" | "logs" | "gc" | "cap">("summary");
+  const [mode, setMode] = useState<"summary" | "proc" | "logs" | "gc" | "cap" | "oscheck">("summary");
   const [hideKthreads, setHideKthreads] = useState(true);
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState<Sort>({ key: "cpu", dir: -1 });
@@ -399,6 +400,11 @@ export default function ClusterOverview({
             title="Redis 메인 스레드 상한과 Kafka 브로커 스레드·파티션 적재량을 모든 서버에서 동시에 잽니다 (조회만)">
             📏 용량 점검
           </button>
+          <button className={"toolbtn" + (mode === "oscheck" ? " primary" : "")}
+            onClick={() => setMode("oscheck")}
+            title="DevOps 현장 점검 스크립트를 고른 서버에서 동시에 돌려 결과를 회수하고, 조치가 필요한 것만 보여 줍니다">
+            🩺 점검
+          </button>
         </div>
         <button className="toolbtn primary" onClick={onConnectAll}>모두 연결</button>
         <button className="toolbtn" onClick={onDisconnectAll}>모두 해제</button>
@@ -489,6 +495,8 @@ export default function ClusterOverview({
           connected={Object.fromEntries(hosts.map((h) => [h.id, status[h.id]?.state === "streaming"]))}
         />
       )}
+
+      {mode === "oscheck" && <OsCheckView key={clusterId} hosts={hosts} />}
 
       {mode === "cap" && (
         <CapCheckView

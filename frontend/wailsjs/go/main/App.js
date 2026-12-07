@@ -210,6 +210,42 @@ export function NethogsRollback(arg1) {
   return window['go']['main']['App']['NethogsRollback'](arg1);
 }
 
+export function OSCheckCancel() {
+  return window['go']['main']['App']['OSCheckCancel']();
+}
+
+export function OSCheckLast(arg1) {
+  return window['go']['main']['App']['OSCheckLast'](arg1);
+}
+
+export function OSCheckOpenFolder(arg1) {
+  return window['go']['main']['App']['OSCheckOpenFolder'](arg1);
+}
+
+export function OSCheckPreflight(arg1) {
+  return window['go']['main']['App']['OSCheckPreflight'](arg1);
+}
+
+export function OSCheckRun(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['OSCheckRun'](arg1, arg2, arg3, arg4);
+}
+
+export function OSCheckSaveAllHTML(arg1) {
+  return window['go']['main']['App']['OSCheckSaveAllHTML'](arg1);
+}
+
+export function OSCheckSaveAllUpload(arg1) {
+  return window['go']['main']['App']['OSCheckSaveAllUpload'](arg1);
+}
+
+export function OSCheckSaveHTML(arg1) {
+  return window['go']['main']['App']['OSCheckSaveHTML'](arg1);
+}
+
+export function OSCheckSaveUpload(arg1) {
+  return window['go']['main']['App']['OSCheckSaveUpload'](arg1);
+}
+
 export function OpenCaptureFolder(arg1, arg2) {
   return window['go']['main']['App']['OpenCaptureFolder'](arg1, arg2);
 }

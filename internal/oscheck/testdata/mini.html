@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+    <meta charset="UTF-8">
+    <title>OS Check Report</title>
+</head>
+<body>
+    <h1>OS Check Report - 2026-11-16 - demo_1 - (Primary Server with Log Database #1)</h1>
+    <h1>Start Time : 10:20:30</h1>
+  <h2>Display result.</h2>
+  <h2>OS Maintenance Result</h2>
+  <table border='1' cellspacing='0' cellpadding='5'>
+    <thead><tr><th>List</th><th>Result</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>1-2_OS_Version</td>
+        <td class="status-ok">Red Hat Enterprise Linux 8.6 (Ootpa)</td>
+        <td>운영 체제의 버전을 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-8_resolv</td>
+        <td class="status-ok">nameserver 10.0.0.53</td>
+        <td>resolv 파일을 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-12_disk_info</td>
+        <td class="status-ok">Filesystem usage exceeds 80%: /data - 91%</td>
+        <td>DISK의 사용량, 타입을 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-13_NIC_status</td>
+        <td class="status-ok"><li>NIC: eth1 status is abnormal (down).</li></td>
+        <td>NIC 상태를 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-14_IPV6_status</td>
+        <td class="status-ok">eth0: Enabled - fe80::1/64</td>
+        <td>IPv6 상태를 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-20_message_log</td>
+        <td class="status-fail">FAIL</td>
+        <td>시스템 메시지 로그에 오류 패턴이 있는지 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>1-99_new_check</td>
+        <td class="status-ok">x &lt; y</td>
+        <td>새 항목</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr><td colspan="3">
+  <div class="toggle-section">
+    <div id="os-check-list" class="hidden">
+      <pre>log line with </tbody> and <tr> inside</pre>
+    </div>
+  </div>
+      </td></tr>
+    </tfoot>
+  </table>
+  <h2>Liz Maintenance Result</h2>
+  <table border='1' cellspacing='0' cellpadding='5'>
+    <thead><tr><th>List</th><th>Result</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>2-4_alarm_policy_enable_action_check</td>
+        <td class="status-warn">NONE</td>
+        <td>알람 정책</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr><td colspan="3">
+  <div class="toggle-section">
+    <button onclick="toggleSection('liz-logs')">Liz Module logs print</button>
+    <div id="liz-logs" class="hidden">
+      <h3>Liz Module Logs</h3>
+      <h4>LizAdmin (lizadmin)</h4>
+      <pre><strong>Directory:<br></strong>
+drwxr-xr-x. 2 liz liz 4096 Jan  1 00:00 config
+      </pre>
+      <pre><strong>Version:</strong> LizAdmin v10.2.7</pre>
+      <pre><strong>Service Status:</strong> active</pre>
+      <pre><strong>Port Status (port=443):</strong><br> tcp6 0 0 :::443 :::* LISTEN 1/java</pre>
+      <h4>LizLogBackup (liz-lizlogbackup)</h4>
+      <pre><strong>Directory:<br></strong>
+      </pre>
+      <pre><strong>Version:</strong> Version file not found</pre>
+      <pre><strong>Service Status:</strong> inactive
+Unknown</pre>
+      <pre><strong>Port Status (port=):</strong><br> No port information available</pre>
+    </div>
+  </div>
+  <div class="toggle-section">
+    <div id="liz-check-list" class="hidden">
+      <pre>Connect Strings:
+        <strong>liz.db.connect.string</strong>: jdbc:mariadb://10.0.0.1:3306/liz?password=secret
+      </pre>
+    </div>
+  </div>
+      </td></tr>
+    </tfoot>
+  </table>
+  <h2>ClickHouse Maintenance Result</h2>
+  <table border='1' cellspacing='0' cellpadding='5'>
+    <thead><tr><th>List</th><th>Result</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>6-2_ClickHouse_version</td>
+        <td class="status-ok">ClickHouse server version 21.9.2.17 (official build).</td>
+        <td>Clickhouse의 버전을 확인합니다.</td>
+      </tr>
+      <tr>
+        <td>6-6_ClikckHouse_cluster_size</td>
+        <td class="status-warn">Check not required</td>
+        <td>제외됩니다.</td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr><td colspan="3"></td></tr>
+    </tfoot>
+  </table>
+</body>
+</html>

@@ -1,8 +1,12 @@
 package monitor
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -118,4 +122,77 @@ func (o *OneShot) Close() {
 			c.Close()
 		}
 	})
+}
+
+// runPlain executes script as the login user, feeding stdin when given, and
+// returns stdout and stderr together.
+func (o *OneShot) runPlain(ctx context.Context, script string, stdin io.Reader) (string, error) {
+	sess, err := o.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	stop := context.AfterFunc(ctx, o.Close)
+	defer stop()
+	if stdin != nil {
+		sess.Stdin = stdin
+	}
+	out, err := sess.CombinedOutput("bash -c " + shellQuote(script))
+	if ctx.Err() != nil {
+		return string(out), fmt.Errorf("시간 초과: %w", ctx.Err())
+	}
+	return string(out), err
+}
+
+// stream executes script (elevated when asked and possible) and hands every stdout
+// line to onLine as it arrives. stderr is kept apart so a warning is never taken
+// for a record. exit is the remote exit status (-1 when there is none). A
+// cancelled ctx closes the connection, which is what unblocks a hung command.
+func (o *OneShot) stream(ctx context.Context, script string, elevated bool, onLine func(string)) (stdout, stderr string, exit int, err error) {
+	exit = -1
+	sess, err := o.client.NewSession()
+	if err != nil {
+		return "", "", exit, err
+	}
+	defer sess.Close()
+	stop := context.AfterFunc(ctx, o.Close)
+	defer stop()
+	cmd := "bash -c " + shellQuote(script)
+	if elevated && !o.Root && o.Sudo {
+		sess.Stdin = strings.NewReader(o.password + "\n")
+		cmd = "sudo -S -p '' bash -c " + shellQuote(script)
+	}
+	pipe, err := sess.StdoutPipe()
+	if err != nil {
+		return "", "", exit, err
+	}
+	var errBuf bytes.Buffer
+	sess.Stderr = &errBuf
+	if err := sess.Start(cmd); err != nil {
+		return "", "", exit, err
+	}
+	var out strings.Builder
+	sc := bufio.NewScanner(pipe)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		out.WriteString(line)
+		out.WriteByte('\n')
+		if onLine != nil {
+			onLine(line)
+		}
+	}
+	err = sess.Wait()
+	var ee *ssh.ExitError
+	switch {
+	case err == nil:
+		exit = 0
+	case errors.As(err, &ee):
+		exit = ee.ExitStatus()
+		err = nil // a non-zero exit is the script's verdict, not a transport failure
+	}
+	if ctx.Err() != nil {
+		err = fmt.Errorf("시간 초과: %w", ctx.Err())
+	}
+	return out.String(), errBuf.String(), exit, err
 }

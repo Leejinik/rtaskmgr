@@ -589,6 +589,96 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class OSCheckHostReport {
+	    hostId: string;
+	    hostName: string;
+	    result: monitor.NativeCheckResult;
+	    report?: oscheck.Report;
+	    localPath?: string;
+	    saveErr?: string;
+	    uploadPath?: string;
+	    uploadName?: string;
+	    uploadErr?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OSCheckHostReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.hostName = source["hostName"];
+	        this.result = this.convertValues(source["result"], monitor.NativeCheckResult);
+	        this.report = this.convertValues(source["report"], oscheck.Report);
+	        this.localPath = source["localPath"];
+	        this.saveErr = source["saveErr"];
+	        this.uploadPath = source["uploadPath"];
+	        this.uploadName = source["uploadName"];
+	        this.uploadErr = source["uploadErr"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class OSCheckRunResult {
+	    at: number;
+	    hosts: OSCheckHostReport[];
+	    cluster: oscheck.Finding[];
+	    summary: oscheck.Summary;
+	    rulesPath: string;
+	    rulesErr?: string;
+	    saveRoot: string;
+	    phase: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OSCheckRunResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.at = source["at"];
+	        this.hosts = this.convertValues(source["hosts"], OSCheckHostReport);
+	        this.cluster = this.convertValues(source["cluster"], oscheck.Finding);
+	        this.summary = this.convertValues(source["summary"], oscheck.Summary);
+	        this.rulesPath = source["rulesPath"];
+	        this.rulesErr = source["rulesErr"];
+	        this.saveRoot = source["saveRoot"];
+	        this.phase = source["phase"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -1606,7 +1696,63 @@ export namespace monitor {
 		}
 	}
 	
+	export class NativeCheckResult {
+	    hostId: string;
+	    hostName: string;
+	    ok: boolean;
+	    errKind?: string;
+	    err?: string;
+	    via?: string;
+	    elevation?: string;
+	    lizType?: string;
+	    startedAt: number;
+	    durationMs: number;
+	    lang: string;
+	    notes?: string[];
 	
+	    static createFrom(source: any = {}) {
+	        return new NativeCheckResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.hostName = source["hostName"];
+	        this.ok = source["ok"];
+	        this.errKind = source["errKind"];
+	        this.err = source["err"];
+	        this.via = source["via"];
+	        this.elevation = source["elevation"];
+	        this.lizType = source["lizType"];
+	        this.startedAt = source["startedAt"];
+	        this.durationMs = source["durationMs"];
+	        this.lang = source["lang"];
+	        this.notes = source["notes"];
+	    }
+	}
+	
+	export class OSCheckAccess {
+	    hostId: string;
+	    user: string;
+	    ok: boolean;
+	    root: boolean;
+	    sudo: boolean;
+	    msg?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new OSCheckAccess(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.user = source["user"];
+	        this.ok = source["ok"];
+	        this.root = source["root"];
+	        this.sudo = source["sudo"];
+	        this.msg = source["msg"];
+	    }
+	}
 	
 	export class PwStatus {
 	    hasLiz: boolean;
@@ -1702,6 +1848,225 @@ export namespace monitor {
 	        this.doneReason = source["doneReason"];
 	    }
 	}
+
+}
+
+export namespace oscheck {
+	
+	export class DetailEntry {
+	    Label: string;
+	    Value: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DetailEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Label = source["Label"];
+	        this.Value = source["Value"];
+	    }
+	}
+	export class Finding {
+	    severity: string;
+	    key: string;
+	    host?: string;
+	    rule: string;
+	    message: string;
+	    value?: string;
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Finding(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.severity = source["severity"];
+	        this.key = source["key"];
+	        this.host = source["host"];
+	        this.rule = source["rule"];
+	        this.message = source["message"];
+	        this.value = source["value"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class Item {
+	    key: string;
+	    rawKey?: string;
+	    id: string;
+	    section: number;
+	    status: string;
+	    result: string;
+	    note: string;
+	    kind: string;
+	    skipped?: boolean;
+	    volatile?: boolean;
+	    perHost?: boolean;
+	    masked?: boolean;
+	    sensitive?: boolean;
+	    corrected?: string;
+	    correctedFields?: string[];
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Item(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.rawKey = source["rawKey"];
+	        this.id = source["id"];
+	        this.section = source["section"];
+	        this.status = source["status"];
+	        this.result = source["result"];
+	        this.note = source["note"];
+	        this.kind = source["kind"];
+	        this.skipped = source["skipped"];
+	        this.volatile = source["volatile"];
+	        this.perHost = source["perHost"];
+	        this.masked = source["masked"];
+	        this.sensitive = source["sensitive"];
+	        this.corrected = source["corrected"];
+	        this.correctedFields = source["correctedFields"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class Module {
+	    name: string;
+	    dir: string;
+	    version: string;
+	    versionText: string;
+	    service: string;
+	    port?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Module(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.dir = source["dir"];
+	        this.version = source["version"];
+	        this.versionText = source["versionText"];
+	        this.service = source["service"];
+	        this.port = source["port"];
+	    }
+	}
+	export class Summary {
+	    critical: number;
+	    warning: number;
+	    mismatch: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Summary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.critical = source["critical"];
+	        this.warning = source["warning"];
+	        this.mismatch = source["mismatch"];
+	    }
+	}
+	export class Version {
+	    name: string;
+	    value: string;
+	    from: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Version(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.value = source["value"];
+	        this.from = source["from"];
+	    }
+	}
+	export class Section {
+	    no: number;
+	    title: string;
+	    rows: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Section(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.no = source["no"];
+	        this.title = source["title"];
+	        this.rows = source["rows"];
+	    }
+	}
+	export class Report {
+	    format: string;
+	    date: string;
+	    startTime: string;
+	    host: string;
+	    role: string;
+	    lang: string;
+	    collectedAt?: string;
+	    machineId?: string;
+	    machineIdErr?: string;
+	    sections: Section[];
+	    items: Item[];
+	    modules: Module[];
+	    versions: Version[];
+	    groups: Record<string, Array<string>>;
+	    findings: Finding[];
+	    summary: Summary;
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Report(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.format = source["format"];
+	        this.date = source["date"];
+	        this.startTime = source["startTime"];
+	        this.host = source["host"];
+	        this.role = source["role"];
+	        this.lang = source["lang"];
+	        this.collectedAt = source["collectedAt"];
+	        this.machineId = source["machineId"];
+	        this.machineIdErr = source["machineIdErr"];
+	        this.sections = this.convertValues(source["sections"], Section);
+	        this.items = this.convertValues(source["items"], Item);
+	        this.modules = this.convertValues(source["modules"], Module);
+	        this.versions = this.convertValues(source["versions"], Version);
+	        this.groups = source["groups"];
+	        this.findings = this.convertValues(source["findings"], Finding);
+	        this.summary = this.convertValues(source["summary"], Summary);
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
 
 }
 

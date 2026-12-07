@@ -112,6 +112,24 @@ export function NethogsInstall(arg1:string):Promise<void>;
 
 export function NethogsRollback(arg1:string):Promise<void>;
 
+export function OSCheckCancel():Promise<boolean>;
+
+export function OSCheckLast(arg1:Array<string>):Promise<main.OSCheckRunResult>;
+
+export function OSCheckOpenFolder(arg1:string):Promise<void>;
+
+export function OSCheckPreflight(arg1:Array<string>):Promise<Array<monitor.OSCheckAccess>>;
+
+export function OSCheckRun(arg1:Array<string>,arg2:string,arg3:number,arg4:string):Promise<main.OSCheckRunResult>;
+
+export function OSCheckSaveAllHTML(arg1:Array<string>):Promise<string>;
+
+export function OSCheckSaveAllUpload(arg1:Array<string>):Promise<string>;
+
+export function OSCheckSaveHTML(arg1:string):Promise<string>;
+
+export function OSCheckSaveUpload(arg1:string):Promise<string>;
+
 export function OpenCaptureFolder(arg1:string,arg2:string):Promise<void>;
 
 export function OpenInWireshark(arg1:string,arg2:string):Promise<void>;
