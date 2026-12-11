@@ -153,6 +153,9 @@ func releaseAssetName() string {
 		// e.g. rtaskmgr-linux-amd64. GOARCH keeps this honest if an arm64 job is
 		// ever added to the workflow.
 		return "rtaskmgr-linux-" + runtime.GOARCH
+	case "darwin":
+		// One universal .app (Intel + Apple Silicon), zipped by the macOS job.
+		return "rtaskmgr-macos-universal.zip"
 	default:
 		return "rtaskmgr.exe"
 	}

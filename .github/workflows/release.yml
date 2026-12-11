@@ -123,8 +123,57 @@ jobs:
           path: build/bin/rtaskmgr-linux-amd64
           if-no-files-found: error
 
+  build-macos:
+    # One universal .app (Intel + Apple Silicon). Not signed or notarized, so
+    # Gatekeeper warns on first open; the release notes explain right-click → Open.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm install
+
+      - name: Build
+        run: |
+          wails build -platform darwin/universal \
+            -ldflags "-X main.Version=${{ steps.ver.outputs.version }}"
+          test -d build/bin/rtaskmgr.app
+          lipo -info build/bin/rtaskmgr.app/Contents/MacOS/rtaskmgr
+          # ditto keeps the bundle's permissions and symlinks intact (zip -r does not).
+          ditto -c -k --keepParent build/bin/rtaskmgr.app build/bin/rtaskmgr-macos-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rtaskmgr-macos
+          path: build/bin/rtaskmgr-macos-universal.zip
+          if-no-files-found: error
+
   release:
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -164,5 +213,6 @@ jobs:
           files: |
             dist/rtaskmgr.exe
             dist/rtaskmgr-linux-amd64
+            dist/rtaskmgr-macos-universal.zip
           draft: false
           prerelease: false
