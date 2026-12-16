@@ -318,10 +318,6 @@ export function SetPwConfig(arg1) {
   return window['go']['main']['App']['SetPwConfig'](arg1);
 }
 
-export function ShowUpdateModeNoticeOnce() {
-  return window['go']['main']['App']['ShowUpdateModeNoticeOnce']();
-}
-
 export function StartCapture(arg1, arg2) {
   return window['go']['main']['App']['StartCapture'](arg1, arg2);
 }
@@ -452,4 +448,8 @@ export function StopRecording() {
 
 export function StopScheduled(arg1, arg2) {
   return window['go']['main']['App']['StopScheduled'](arg1, arg2);
+}
+
+export function UpdateInstallSupported() {
+  return window['go']['main']['App']['UpdateInstallSupported']();
 }

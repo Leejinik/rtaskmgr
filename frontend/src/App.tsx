@@ -11,7 +11,7 @@ import {
   ServiceAction,
   PwConfig, RenewPasswords,
   AutoUpdate, ApplyUpdate, GetPendingReleaseNotes, MarkReleaseNotesSeen,
-  ShowUpdateModeNoticeOnce,
+  UpdateInstallSupported,
   ChooseCaptureSavePath, DownloadCapture, CancelCaptureDownload,
   ChooseLogCollectFolder, CollectLogs, CancelLogCollect,
   OpenLogCollectFolder, BundleLogCollect, RedownloadLogCollect,
@@ -149,11 +149,14 @@ export default function App() {
   );
   const [toast, setToast] = useState("");
 
-  // Auto-updater UI: a persistent manual-download pill (shown when a newer build
-  // is available — notify-only, no self-replace) and a one-shot release-notes
-  // popup carried over from a version that just updated (legacy, self-replace
-  // path removed).
+  // Auto-updater UI: a manual "update now" button (shown when a newer build was
+  // not auto-installed — Linux/macOS, or a failed/skipped install on Windows), a
+  // sticky "installing…" message while the app hands off to the new exe, and a
+  // one-shot release-notes popup carried over from a version that just updated.
   const [manualUpdate, setManualUpdate] = useState<updater.UpdateInfo | null>(null);
+  const [updateReason, setUpdateReason] = useState(""); // why it was not auto-installed
+  const [canInstall, setCanInstall] = useState(false); // Windows: installs in-app; else opens the release page
+  const [updateMsg, setUpdateMsg] = useState(""); // sticky "installing…" (the app quits shortly)
   const [releaseNotes, setReleaseNotes] = useState<{ version: string; notes: string } | null>(null);
 
   // The event listeners are registered once, so they cannot close over `hosts`.
@@ -235,20 +238,24 @@ export default function App() {
     if (autoApplyFired) return;
     autoApplyFired = true;
     (async () => {
-      // One-time notice: auto-update changed to notify-only due to the corporate
-      // EDR policy. Fire-and-forget (native dialog, self-guarded to show once).
-      ShowUpdateModeNoticeOnce().catch(() => { /* ignore */ });
       // Pop the release notes stashed by the version that just updated (once).
       try {
         const notes = await GetPendingReleaseNotes();
         if (notes?.version) setReleaseNotes({ version: notes.version, notes: notes.notes ?? "" });
       } catch { /* ignore */ }
-      // Notify-only update check: if a newer build exists, show a manual
-      // "download" pill. We never self-replace the running exe — endpoint
-      // security (EDR) quarantines self-updating binaries.
+      // Startup update: if a newer build exists the backend downloads it,
+      // verifies it and hands off to the new exe (applying=true → this app quits
+      // in a moment). If it could not auto-install (Linux/macOS, or a failed
+      // install), show the manual button (blocked=true, reason in the tooltip).
+      try { setCanInstall(await UpdateInstallSupported()); } catch { /* ignore */ }
       try {
         const r = await AutoUpdate();
-        if (r?.info?.available) setManualUpdate(r.info);
+        if (r?.applying) {
+          setUpdateMsg("새 버전 " + (r.info?.latestVersion ?? "") + " 설치 중… 잠시 후 다시 켜집니다");
+        } else if (r?.info?.available) {
+          setManualUpdate(r.info);
+          setUpdateReason(r.reason ?? "");
+        }
       } catch { /* ignore */ }
     })();
   }, []);
@@ -260,11 +267,15 @@ export default function App() {
 
   const applyManualUpdate = async () => {
     if (!manualUpdate) return;
+    if (canInstall) setUpdateMsg("새 버전 " + (manualUpdate.latestVersion ?? "") + " 설치 중… 잠시 후 다시 켜집니다");
+    else showToast("브라우저에서 다운로드 페이지를 엽니다… " + (manualUpdate.latestVersion ?? ""));
     try {
-      showToast("브라우저에서 다운로드 페이지를 엽니다… " + (manualUpdate.latestVersion ?? ""));
-      await ApplyUpdate(manualUpdate); // opens the GitHub release page (no self-replace)
+      // Windows: installs and quits; on failure opens the release page and
+      // returns the reason. Linux/macOS: opens the release page.
+      await ApplyUpdate(manualUpdate);
     } catch (e: any) {
-      showToast(typeof e === "string" ? e : e?.message ?? "다운로드 페이지 열기 실패");
+      setUpdateMsg("");
+      showToast(typeof e === "string" ? e : e?.message ?? "업데이트 실패");
     }
   };
 
@@ -957,7 +968,7 @@ export default function App() {
             onClose={() => setDetailPid(null)}
           />
         )}
-        {toast && <div className="toast">{toast}</div>}
+        {(updateMsg || toast) && <div className="toast">{updateMsg || toast}</div>}
       </div>
     );
   }
@@ -1044,8 +1055,11 @@ export default function App() {
                 background: "#2f6f3f", borderColor: "#3c9553", color: "#fff",
               }}
               onClick={applyManualUpdate}
-              title="브라우저에서 릴리즈 페이지를 열어 새 버전을 직접 내려받습니다 (자동 교체 안 함)">
-              ⬆️ 새 버전 {manualUpdate.latestVersion} — 다운로드
+              disabled={!!updateMsg}
+              title={canInstall
+                ? (updateReason ? updateReason + "\n" : "") + "누르면 새 버전을 내려받아 설치하고 다시 켭니다"
+                : "브라우저에서 릴리즈 페이지를 열어 새 버전을 직접 내려받습니다"}>
+              ⬆️ 새 버전 {manualUpdate.latestVersion} — {canInstall ? "지금 업데이트" : "다운로드"}
             </button>
           )}
           <button className="toolbtn" style={{ width: "100%", marginBottom: 6 }}
@@ -1577,7 +1591,7 @@ export default function App() {
         );
       })()}
 
-      {toast && <div className="toast">{toast}</div>}
+      {(updateMsg || toast) && <div className="toast">{updateMsg || toast}</div>}
 
       {releaseNotes && (
         <div

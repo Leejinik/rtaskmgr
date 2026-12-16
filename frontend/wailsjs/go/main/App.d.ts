@@ -166,8 +166,6 @@ export function SetInterval(arg1:string,arg2:number):Promise<void>;
 
 export function SetPwConfig(arg1:pwledger.Config):Promise<void>;
 
-export function ShowUpdateModeNoticeOnce():Promise<void>;
-
 export function StartCapture(arg1:string,arg2:monitor.CapRequest):Promise<monitor.CapMeta>;
 
 export function StartRecording(arg1:string):Promise<string>;
@@ -233,3 +231,5 @@ export function StopCaptureForce(arg1:string,arg2:string):Promise<monitor.CapMet
 export function StopRecording():Promise<string>;
 
 export function StopScheduled(arg1:string,arg2:string):Promise<void>;
+
+export function UpdateInstallSupported():Promise<boolean>;

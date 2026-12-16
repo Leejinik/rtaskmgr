@@ -3409,6 +3409,8 @@ export namespace updater {
 	    releaseNotes: string;
 	    downloadUrl: string;
 	    publishedAt: string;
+	    size: number;
+	    sha256: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new UpdateInfo(source);
@@ -3422,11 +3424,14 @@ export namespace updater {
 	        this.releaseNotes = source["releaseNotes"];
 	        this.downloadUrl = source["downloadUrl"];
 	        this.publishedAt = source["publishedAt"];
+	        this.size = source["size"];
+	        this.sha256 = source["sha256"];
 	    }
 	}
 	export class AutoUpdateResult {
 	    applying: boolean;
 	    blocked: boolean;
+	    reason: string;
 	    info: UpdateInfo;
 	
 	    static createFrom(source: any = {}) {
@@ -3437,6 +3442,7 @@ export namespace updater {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.applying = source["applying"];
 	        this.blocked = source["blocked"];
+	        this.reason = source["reason"];
 	        this.info = this.convertValues(source["info"], UpdateInfo);
 	    }
 	

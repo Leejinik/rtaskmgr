@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -47,8 +48,9 @@ type App struct {
 
 	// version is set from main() after NewApp(); the updater is built in
 	// startup() once the config dir is known. Empty version → "dev" → updater off.
-	version string
-	updater *updater.Updater
+	version    string
+	updater    *updater.Updater
+	installing atomic.Bool // single-flight guard for installUpdate
 
 	logMu     sync.Mutex
 	logFrames map[string][]monitor.Frame // currently opened log: hostId -> frames in order
@@ -829,42 +831,109 @@ func (a *App) CheckForUpdate() (updater.UpdateInfo, error) {
 	return a.updater.Check(a.ctx)
 }
 
-// ApplyUpdate no longer self-replaces the running binary. It opens the GitHub
-// release page for the new version in the default browser so the user can
-// download the new exe and drop it in manually.
+// UpdateInstallSupported tells the frontend whether "update now" installs in
+// the app (Windows) or only opens the release page (Linux, macOS).
+func (a *App) UpdateInstallSupported() bool { return updater.InstallSupported() }
+
+// ApplyUpdate is the manual "update now" button. It installs the new version
+// the same way the startup path does (download to %TEMP%, verify, hand off to
+// the new exe, quit). If the in-app install cannot start, it falls back to
+// opening the release page in the browser and returns the reason. On Linux and
+// macOS it only opens the release page.
 //
-// Why: rewriting our own on-disk image and relaunching it is a textbook malware
-// heuristic. In the field an endpoint-security agent (Sealock-class EDR;
-// Defender was disabled) quarantined and path-locked the swapped-in exe AND the
-// renamed-aside original, leaving no runnable binary and no working rollback.
-// A manual download to a fresh path sidesteps the whole self-modification trip.
+// Design: the newly downloaded exe replaces the old one. The running exe never
+// renames or rewrites its own file, and no cmd/batch helper is involved — the
+// old app starts the new exe in install mode and quits; the new exe waits for
+// it to exit, copies itself over the installed path and starts it. If that
+// fails, the old exe is started again with --skip-update.
 func (a *App) ApplyUpdate(info updater.UpdateInfo) error {
 	if a.updater == nil {
 		return errors.New("updater not initialised")
 	}
+	if updater.InstallSupported() {
+		err := a.installUpdate(info)
+		if err == nil {
+			return nil
+		}
+		a.openReleasePage(info)
+		return fmt.Errorf("자동 설치 실패, 다운로드 페이지를 엽니다: %w", err)
+	}
+	a.openReleasePage(info)
+	return nil
+}
+
+func (a *App) openReleasePage(info updater.UpdateInfo) {
 	url := "https://github.com/Leejinik/rtaskmgr/releases/latest"
 	if info.LatestVersion != "" {
 		url = fmt.Sprintf("https://github.com/Leejinik/rtaskmgr/releases/tag/%s", info.LatestVersion)
 	}
 	wruntime.BrowserOpenURL(a.ctx, url)
+}
+
+// installUpdate stages and verifies the new exe, starts it in install mode,
+// and quits this app once the installer confirms it is alive. Single-flight:
+// a second call while one is running returns an error.
+func (a *App) installUpdate(info updater.UpdateInfo) error {
+	if !a.installing.CompareAndSwap(false, true) {
+		return errors.New("이미 업데이트를 설치하는 중입니다")
+	}
+	a.updater.Logf("install %s → %s: download %s", a.version, info.LatestVersion, info.DownloadURL)
+	staged, err := a.updater.Stage(a.ctx, info)
+	if err != nil {
+		a.installing.Store(false)
+		a.updater.Logf("install aborted (download/verify): %v", err)
+		return err
+	}
+	if err := a.updater.Launch(staged, info); err != nil {
+		a.installing.Store(false)
+		a.updater.Logf("install aborted (launch): %v", err)
+		return err
+	}
+	a.updater.Logf("installer is running; quitting %s", a.version)
+	go func() {
+		time.Sleep(1500 * time.Millisecond) // let the frontend show "installing…"
+		wruntime.Quit(a.ctx)
+	}()
 	return nil
 }
 
-// AutoUpdate is the startup update check. It is NOTIFY-ONLY: it asks GitHub for
-// a newer build and, if one exists, reports it (Blocked=true) so the frontend
-// shows a manual "download" pill. It never self-replaces or quits — see
-// ApplyUpdate for why self-replacement was removed.
+// AutoUpdate is the startup update check. If a newer release exists it installs
+// it (Applying=true, the app quits shortly and the new version starts). It
+// falls back to the manual button (Blocked=true) when installing is not
+// supported (Linux, macOS), when this run follows a failed install
+// (--skip-update), when the same target already failed maxAutoTries times, or
+// when staging fails.
 func (a *App) AutoUpdate() updater.AutoUpdateResult {
 	if a.updater == nil {
 		return updater.AutoUpdateResult{}
 	}
+	if updater.StartedByUpdate() {
+		a.updater.Logf("started by update as %s", a.version)
+	}
 	info, err := a.updater.Check(a.ctx)
-	if err != nil || !info.Available {
+	if err != nil {
+		a.updater.Logf("check failed: %v", err)
 		return updater.AutoUpdateResult{Info: info}
 	}
-	// Available → surface the manual-download pill (Blocked repurposed as
-	// "notify, do not auto-apply").
-	return updater.AutoUpdateResult{Blocked: true, Info: info}
+	if !info.Available {
+		return updater.AutoUpdateResult{Info: info}
+	}
+	block := func(reason string) updater.AutoUpdateResult {
+		a.updater.Logf("auto-update %s → %s not applied: %s", a.version, info.LatestVersion, reason)
+		return updater.AutoUpdateResult{Blocked: true, Reason: reason, Info: info}
+	}
+	switch {
+	case !updater.InstallSupported():
+		return block("이 OS에서는 자동 설치를 지원하지 않습니다")
+	case updater.SkipUpdateRequested():
+		return block("직전 설치가 실패해 이번 실행에서는 자동 설치를 건너뜁니다")
+	case !a.updater.ShouldAutoApply(info):
+		return block("이 버전 자동 설치가 여러 번 실패해 멈췄습니다")
+	}
+	if err := a.installUpdate(info); err != nil {
+		return block(err.Error())
+	}
+	return updater.AutoUpdateResult{Applying: true, Info: info}
 }
 
 // GetPendingReleaseNotes returns release notes stashed by the previous version
@@ -887,35 +956,6 @@ func (a *App) MarkReleaseNotesSeen() error {
 		return nil
 	}
 	return a.updater.ClearPendingNotes()
-}
-
-// ShowUpdateModeNoticeOnce shows a one-time native notice explaining that the
-// in-app auto-update switched from silent self-replacement to "notify + manual
-// download", because the corporate EDR security policy quarantines self-
-// replacing executables (in the field it left the app with no runnable binary).
-// It fires at most once per install, guarded by a marker file in the config dir.
-func (a *App) ShowUpdateModeNoticeOnce() {
-	// Windows-only: the corporate EDR product this explains only runs there, and
-	// other platforms never had a self-replacing updater to begin with (see
-	// internal/updater/apply_other.go).
-	if runtime.GOOS != "windows" {
-		return
-	}
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".rtaskmgr")
-	marker := filepath.Join(dir, "update-mode-notice.seen")
-	if _, err := os.Stat(marker); err == nil {
-		return // already shown on this install
-	}
-	_, _ = wruntime.MessageDialog(a.ctx, wruntime.MessageDialogOptions{
-		Type:  wruntime.InfoDialog,
-		Title: "자동 업데이트 방식 변경 안내",
-		Message: "사내 EDR 보안 정책이 자기교체식 자동 업데이트를 차단하여, 앞으로는 새 버전이 " +
-			"나오면 자동 설치 대신 ‘알림 + 수동 다운로드’ 방식으로 동작합니다.\n\n" +
-			"새 버전이 있으면 화면에 다운로드 안내가 표시되고, 클릭하면 릴리스 페이지가 브라우저로 열립니다.",
-	})
-	_ = os.MkdirAll(dir, 0755)
-	_ = os.WriteFile(marker, []byte("seen"), 0644)
 }
 
 // beforeClose finalizes any active immediate recording (the file the user chose

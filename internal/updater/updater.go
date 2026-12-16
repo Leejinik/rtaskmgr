@@ -1,24 +1,34 @@
 // Package updater handles self-update for the Windows build.
 //
-// Flow:
-//  1. Check() hits https://api.github.com/repos/<owner>/<repo>/releases/latest,
-//     compares the tag with the build-time Version, and returns an UpdateInfo.
-//  2. Apply() downloads the new .exe next to the current binary (<exe>.new) and
-//     hands off to the platform swap helper, which renames the running image
-//     aside, drops the new bytes in place, and relaunches. Apply() returns; the
-//     caller is responsible for quitting the Wails runtime so the swap can
-//     complete.
-//  3. The release notes are persisted to ~/.<app>/pending-release-notes.json
-//     before the swap. On the next startup the new binary reads that file and
-//     shows the notes once, then deletes it.
+// Flow ("the new exe replaces the old exe"):
+//  1. Check() asks GitHub for the latest release, compares the tag with the
+//     build-time Version, and returns an UpdateInfo (with the asset's size and
+//     SHA-256 when the API provides them).
+//  2. Stage() downloads the new exe to %TEMP%\<repo>-update\<pid>\ and verifies size
+//     and SHA-256. Nothing next to the installed exe is touched.
+//  3. Launch() starts the STAGED exe in install mode
+//     (--install-update <target> --wait-pid <pid> --expect <tag> --ready-file <f>)
+//     and waits until it confirms it is alive. The caller then quits.
+//  4. In the staged exe, RunInstallerIfRequested() (first line of main) waits
+//     for the old process to exit, checks that its own Version equals the
+//     expected tag, copies itself onto the target path (atomic rename) and
+//     starts the target. On any failure it restarts the OLD exe with
+//     --skip-update so the user is never left without an app.
+//
+// Why this shape: the running exe never renames or rewrites its own image
+// (the 2026-07 rename-aside approach got the exe quarantined), and there is no
+// cmd.exe / batch helper (the 2026-06/07 console storms). The install code that
+// runs is always the NEW build's, so a fix to the installer takes effect on the
+// very update that ships it.
 //
 // This file is byte-identical across every app that embeds the updater. All
-// per-app differences (owner/repo/asset/version/config dir) are injected via
-// Config at construction time.
+// per-app differences are injected via Config at construction time.
 package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +43,35 @@ import (
 
 const (
 	pendingNotesFile = "pending-release-notes.json"
+	attemptFile      = "update-attempt.json"
+	logFile          = "update.log"
 
-	attemptFile  = "update-attempt.json"
-	maxAutoTries = 5
+	// maxAutoTries caps how many times the silent startup path will try the
+	// SAME target version. A release that can never install (wrong version
+	// baked in, AV blocks the copy, ...) stops after this many app starts.
+	maxAutoTries = 3
+
+	readyTimeout = 15 * time.Second // old app waits this long for the staged exe to say "alive"
 )
+
+// testBase, when set at link time (-ldflags "-X <module>/internal/updater.testBase=http://127.0.0.1:18765"),
+// replaces both https://api.github.com and https://github.com. Release builds
+// never set it, so a shipped binary cannot be pointed elsewhere.
+var testBase = ""
+
+func apiBase() string {
+	if testBase != "" {
+		return testBase
+	}
+	return "https://api.github.com"
+}
+
+func webBase() string {
+	if testBase != "" {
+		return testBase
+	}
+	return "https://github.com"
+}
 
 // UpdateInfo is the result of a Check(). Available=false means "no update";
 // the other fields may still be populated (e.g. CurrentVersion for display).
@@ -47,6 +82,8 @@ type UpdateInfo struct {
 	ReleaseNotes   string `json:"releaseNotes"`
 	DownloadURL    string `json:"downloadUrl"`
 	PublishedAt    string `json:"publishedAt"`
+	Size           int64  `json:"size"`   // asset size from the API; 0 = unknown
+	SHA256         string `json:"sha256"` // lowercase hex from the API digest; "" = unknown
 }
 
 // PendingNotes is the on-disk record of "show these release notes the next
@@ -56,9 +93,7 @@ type PendingNotes struct {
 	Notes   string `json:"notes"`
 }
 
-// AttemptRecord is the on-disk loop guard for the silent startup path. It caps
-// how many times we will auto-apply the SAME target version before giving up
-// and falling back to the manual badge (see ShouldAutoApply).
+// AttemptRecord is the on-disk loop guard for the silent startup path.
 type AttemptRecord struct {
 	TargetVersion string    `json:"targetVersion"`
 	FromVersion   string    `json:"fromVersion"`
@@ -66,15 +101,15 @@ type AttemptRecord struct {
 	Count         int       `json:"count"`
 }
 
-// AutoUpdateResult is returned by the guarded startup path (App.AutoUpdate).
+// AutoUpdateResult is returned by the startup path (App.AutoUpdate).
 type AutoUpdateResult struct {
-	Applying bool       `json:"applying"` // update applying; app will quit shortly
-	Blocked  bool       `json:"blocked"`  // available but guard tripped → manual badge
+	Applying bool       `json:"applying"` // installer launched; app will quit shortly
+	Blocked  bool       `json:"blocked"`  // available but not auto-applied → manual badge
+	Reason   string     `json:"reason"`   // why it was blocked (for the badge tooltip / log)
 	Info     UpdateInfo `json:"info"`
 }
 
-// Config carries every per-app difference. Two apps embedding this package
-// differ ONLY in the Config they pass to New.
+// Config carries every per-app difference.
 type Config struct {
 	Owner, Repo, AssetName, CurrentVersion, ConfigDir string
 }
@@ -113,25 +148,22 @@ type ghRelease struct {
 type ghAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+	Digest             string `json:"digest"` // "sha256:<hex>"
 }
 
 // Check asks GitHub for the latest release and decides whether an update is
 // available. Dev builds (Version == "" or "dev") never advertise updates.
 //
-// It tries the REST API first (which gives release notes and the exact asset
-// URL), but that endpoint is rate-limited to 60 req/hour per IP for
-// unauthenticated callers — easily exhausted behind a shared/NAT office IP. So
-// on any API failure (403 rate limit, network error) it falls back to the
-// plain github.com /releases/latest redirect, which is NOT API-rate-limited.
-// Set GITHUB_TOKEN / GH_TOKEN to raise the API limit to 5000 req/hour and keep
-// release notes working.
+// It tries the REST API first (release notes, exact asset URL, size, digest);
+// that endpoint is rate-limited to 60 req/hour per IP when unauthenticated, so
+// on any API failure it falls back to the github.com /releases/latest redirect.
 func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 	info := UpdateInfo{CurrentVersion: u.currentVersion}
 	if u.currentVersion == "" || u.currentVersion == "dev" {
 		return info, nil
 	}
 
-	// Preferred path: REST API (gives notes + exact asset URL).
 	rel, apiErr := u.fetchLatestViaAPI(ctx)
 	if apiErr == nil && rel.TagName != "" && !rel.Draft {
 		info.LatestVersion = rel.TagName
@@ -140,23 +172,24 @@ func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 		for _, a := range rel.Assets {
 			if a.Name == u.assetName {
 				info.DownloadURL = a.BrowserDownloadURL
+				info.Size = a.Size
+				if h, ok := strings.CutPrefix(strings.ToLower(a.Digest), "sha256:"); ok {
+					info.SHA256 = h
+				}
 				break
 			}
 		}
 		info.Available = compareSemver(rel.TagName, u.currentVersion) > 0 && info.DownloadURL != ""
 		return info, nil
 	}
-	// API returned 404 (no releases yet) with no error — nothing to update to.
 	if apiErr == nil && rel.TagName == "" {
 		return info, nil
 	}
 
-	// Fallback: resolve the latest tag from the github.com redirect (no API
-	// rate limit). We lose release notes, but the update still works.
 	tag, err := u.fetchLatestTagViaRedirect(ctx)
 	if err != nil {
 		if apiErr != nil {
-			return info, apiErr // surface the more descriptive API error
+			return info, apiErr
 		}
 		return info, err
 	}
@@ -164,27 +197,20 @@ func (u *Updater) Check(ctx context.Context) (UpdateInfo, error) {
 		return info, nil
 	}
 	info.LatestVersion = tag
-	// Canonical asset URL for a specific tag; same file the API would point to.
-	info.DownloadURL = fmt.Sprintf(
-		"https://github.com/%s/%s/releases/download/%s/%s",
-		u.owner, u.repo, tag, u.assetName,
-	)
+	info.DownloadURL = fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", webBase(), u.owner, u.repo, tag, u.assetName)
 	info.Available = compareSemver(tag, u.currentVersion) > 0
 	return info, nil
 }
 
-// fetchLatestViaAPI hits the GitHub REST API. It returns (zero release, nil)
-// when there are no releases (404), and an error for any other non-200 status
-// (including 403 rate limit) so the caller can fall back to the redirect.
 func (u *Updater) fetchLatestViaAPI(ctx context.Context) (ghRelease, error) {
 	var rel ghRelease
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", u.owner, u.repo)
+	url := fmt.Sprintf("%s/repos/%s/%s/releases/latest", apiBase(), u.owner, u.repo)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return rel, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	if tok := githubToken(); tok != "" {
+	if tok := githubToken(); tok != "" && testBase == "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := u.httpClient.Do(req)
@@ -193,25 +219,20 @@ func (u *Updater) fetchLatestViaAPI(ctx context.Context) (ghRelease, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return rel, nil // no releases yet
+		return rel, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return rel, fmt.Errorf("github api %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
 		return rel, err
 	}
 	return rel, nil
 }
 
-// fetchLatestTagViaRedirect resolves the latest release tag without the REST
-// API. GitHub serves /releases/latest as a 302 to /releases/tag/<tag>; we read
-// the tag out of the Location header without following the redirect. This path
-// is handled by the regular github.com web server and is not subject to the
-// 60 req/hour API rate limit.
 func (u *Updater) fetchLatestTagViaRedirect(ctx context.Context) (string, error) {
-	url := fmt.Sprintf("https://github.com/%s/%s/releases/latest", u.owner, u.repo)
+	url := fmt.Sprintf("%s/%s/%s/releases/latest", webBase(), u.owner, u.repo)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", err
@@ -219,7 +240,7 @@ func (u *Updater) fetchLatestTagViaRedirect(ctx context.Context) (string, error)
 	cli := &http.Client{
 		Timeout: u.httpClient.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse // don't follow; we just want Location
+			return http.ErrUseLastResponse
 		},
 	}
 	resp, err := cli.Do(req)
@@ -229,7 +250,6 @@ func (u *Updater) fetchLatestTagViaRedirect(ctx context.Context) (string, error)
 	defer resp.Body.Close()
 	loc := resp.Header.Get("Location")
 	if loc == "" {
-		// A 200/404 with no redirect usually means there are no releases.
 		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
 			return "", nil
 		}
@@ -242,9 +262,6 @@ func (u *Updater) fetchLatestTagViaRedirect(ctx context.Context) (string, error)
 	return loc[idx+len("/tag/"):], nil
 }
 
-// githubToken returns the first non-empty GitHub token from the environment,
-// or "" if none is set. An authenticated request raises the API rate limit
-// from 60 to 5000 req/hour.
 func githubToken() string {
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
 		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
@@ -255,11 +272,15 @@ func githubToken() string {
 }
 
 // compareSemver returns 1 if a > b, -1 if a < b, 0 if equal. Strips a leading
-// 'v' and compares dot-separated parts numerically (falls back to string
-// compare for non-numeric segments like "rc1").
+// 'v' and compares dot-separated parts numerically; a part like "0_31" (the
+// kafka-client v1.0.0_<commits> scheme) is split on '_' and compared
+// numerically too, so _100 > _99.
 func compareSemver(a, b string) int {
-	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
-	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	split := func(s string) []string {
+		s = strings.TrimPrefix(s, "v")
+		return strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '_' })
+	}
+	pa, pb := split(a), split(b)
 	n := len(pa)
 	if len(pb) > n {
 		n = len(pb)
@@ -274,6 +295,12 @@ func compareSemver(a, b string) int {
 		}
 		na, ea := strconv.Atoi(xa)
 		nb, eb := strconv.Atoi(xb)
+		if xa == "" {
+			na, ea = 0, nil
+		}
+		if xb == "" {
+			nb, eb = 0, nil
+		}
 		if ea == nil && eb == nil {
 			if na != nb {
 				if na > nb {
@@ -293,40 +320,36 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
-// Apply downloads the asset, stashes the release notes for the next launch,
-// and hands off to the platform-specific swap helper (see apply_windows.go /
-// apply_other.go). The caller must quit the process shortly after this returns
-// so the helper can replace the binary.
-func (u *Updater) Apply(ctx context.Context, info UpdateInfo) error {
-	if !info.Available || info.DownloadURL == "" {
-		return errors.New("no update available")
-	}
-	exePath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate exe: %w", err)
-	}
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
-		exePath = resolved
-	}
-	newPath := exePath + ".new"
-
-	if err := u.download(ctx, info.DownloadURL, newPath); err != nil {
-		return fmt.Errorf("download: %w", err)
-	}
-
-	// Stash notes for the post-update launch. Non-fatal — proceed even if the
-	// write fails; the worst case is the user doesn't get a notes popup.
-	_ = u.SavePendingNotes(PendingNotes{Version: info.LatestVersion, Notes: info.ReleaseNotes})
-
-	return applyPlatform(exePath, newPath)
+// StageDir is where the new exe is downloaded: %TEMP%\<repo>-update.
+func (u *Updater) StageDir() string {
+	return filepath.Join(os.TempDir(), u.repo+"-update")
 }
 
-func (u *Updater) download(ctx context.Context, url, dst string) error {
+// Stage downloads the release asset into StageDir and verifies it. It returns
+// the path of the verified exe. Nothing next to the installed exe is touched.
+func (u *Updater) Stage(ctx context.Context, info UpdateInfo) (string, error) {
+	if !info.Available || info.DownloadURL == "" {
+		return "", errors.New("no update available")
+	}
+	// One sub-folder per process: two instances updating at once must not
+	// write the same file.
+	dir := filepath.Join(u.StageDir(), strconv.Itoa(os.Getpid()))
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, filepath.Base(u.assetName))
+	if err := u.download(ctx, info.DownloadURL, dst, info.Size, info.SHA256); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// download writes url to dst via dst.part, verifying length and SHA-256.
+func (u *Updater) download(ctx context.Context, url, dst string, wantSize int64, wantSHA string) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
 	}
-	// Big download — don't reuse the short-timeout client.
 	cli := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -341,23 +364,54 @@ func (u *Updater) download(ctx context.Context, url, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), resp.Body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := f.Close(); err != nil {
+	fail := func(format string, a ...any) error {
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf(format, a...)
 	}
-	// Replace any stale .new from a previous attempt.
+	if resp.ContentLength > 0 && n != resp.ContentLength {
+		return fail("download truncated: got %d of %d bytes", n, resp.ContentLength)
+	}
+	if wantSize > 0 && n != wantSize {
+		return fail("size mismatch: got %d, release says %d", n, wantSize)
+	}
+	if n < 1<<20 {
+		return fail("download too small (%d bytes) to be the app", n)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if wantSHA != "" && got != wantSHA {
+		return fail("sha256 mismatch: got %s, release says %s", got, wantSHA)
+	}
+	if !looksLikeExe(tmp) {
+		return fail("downloaded file is not an executable")
+	}
 	_ = os.Remove(dst)
 	return os.Rename(tmp, dst)
 }
 
-func (u *Updater) pendingPath() string {
-	return filepath.Join(u.configDir, pendingNotesFile)
+// looksLikeExe checks the platform magic (MZ on Windows, ELF elsewhere).
+func looksLikeExe(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 4)
+	if _, err := io.ReadFull(f, b); err != nil {
+		return false
+	}
+	return (b[0] == 'M' && b[1] == 'Z') || (b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F')
 }
+
+func (u *Updater) pendingPath() string { return filepath.Join(u.configDir, pendingNotesFile) }
 
 func (u *Updater) SavePendingNotes(p PendingNotes) error {
 	if u.configDir == "" {
@@ -374,8 +428,7 @@ func (u *Updater) SavePendingNotes(p PendingNotes) error {
 }
 
 // LoadPendingNotes returns (notes, true, nil) iff a notes file exists for the
-// CURRENT binary version. Notes left over for a different version are ignored
-// (the update either didn't apply yet, or already shipped).
+// CURRENT binary version.
 func (u *Updater) LoadPendingNotes() (PendingNotes, bool, error) {
 	b, err := os.ReadFile(u.pendingPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -428,8 +481,8 @@ func (u *Updater) saveAttempt(r AttemptRecord) {
 	}
 }
 
-// ShouldAutoApply gates the SILENT startup path only. It records the attempt
-// when it green-lights, so a crash mid-apply still counts toward the cap.
+// ShouldAutoApply gates the SILENT startup path. It records the attempt when
+// it green-lights, so a crash mid-install still counts toward the cap.
 func (u *Updater) ShouldAutoApply(info UpdateInfo) bool {
 	if !info.Available {
 		return false
@@ -438,13 +491,12 @@ func (u *Updater) ShouldAutoApply(info UpdateInfo) bool {
 		return false
 	}
 	r := u.loadAttempt()
-	// If we've reached/passed the last target, the update took → reset.
 	if r.TargetVersion != "" && compareSemver(u.currentVersion, r.TargetVersion) >= 0 {
 		r = AttemptRecord{}
 	}
 	sameTarget := r.TargetVersion == info.LatestVersion
 	if sameTarget && r.Count >= maxAutoTries {
-		return false // 5 non-converging tries exhausted → STOP (show manual badge)
+		return false
 	}
 	next := AttemptRecord{TargetVersion: info.LatestVersion, FromVersion: u.currentVersion, AttemptedAt: time.Now().UTC(), Count: 1}
 	if sameTarget {
@@ -454,10 +506,45 @@ func (u *Updater) ShouldAutoApply(info UpdateInfo) bool {
 	return true
 }
 
-// CleanupLeftovers removes stray files a previous swap may have left next to
-// the binary (e.g. the renamed-aside old image). Safe to call on every start.
+// CleanupLeftovers removes stray files a previous update may have left: the
+// half-copied <exe>.new and old-scheme leftovers next to the binary, and the
+// staging folder in %TEMP%. The staged exe may still be exiting when the new
+// app starts, so the folder removal is retried for a few seconds in the
+// background.
 func (u *Updater) CleanupLeftovers(exePath string) {
 	for _, suf := range []string{".old", ".new", ".new.part", "~"} {
 		_ = os.Remove(exePath + suf)
 	}
+	dir := u.StageDir()
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	go func() {
+		for i := 0; i < 10; i++ {
+			if os.RemoveAll(dir) == nil {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}()
+}
+
+// Logf appends one line to <configDir>/update.log (kept under ~256 KB).
+func (u *Updater) Logf(format string, a ...any) { appendLog(u.configDir, format, a...) }
+
+func appendLog(configDir, format string, a ...any) {
+	if configDir == "" {
+		return
+	}
+	_ = os.MkdirAll(configDir, 0755)
+	p := filepath.Join(configDir, logFile)
+	if st, err := os.Stat(p); err == nil && st.Size() > 256<<10 {
+		_ = os.Rename(p, p+".1")
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s [pid %d] %s\n", time.Now().Format("2006-01-02 15:04:05"), os.Getpid(), fmt.Sprintf(format, a...))
 }
