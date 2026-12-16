@@ -59,6 +59,12 @@ import "./taskmgr.css";
 // if React StrictMode double-invokes the mount effect in dev.
 let autoApplyFired = false;
 
+// If the app is still alive this long after "installing…" was shown, quitting
+// was blocked (the installer waits 30 s, then gives up without changing
+// anything) — the backend allows another try after the same 45 s.
+const INSTALL_STUCK_MS = 45_000;
+const INSTALL_STUCK_NOTE = "업데이트가 끝나지 않았어요. 다시 눌러 주세요";
+
 export default function App() {
   const [hosts, setHosts] = useState<host.Host[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -157,6 +163,20 @@ export default function App() {
   const [updateReason, setUpdateReason] = useState(""); // why it was not auto-installed
   const [canInstall, setCanInstall] = useState(false); // Windows: installs in-app; else opens the release page
   const [updateMsg, setUpdateMsg] = useState(""); // sticky "installing…" (the app quits shortly)
+  const [updateStuck, setUpdateStuck] = useState(false); // last install did not finish → button says so
+  const installTimer = useRef<number | undefined>(undefined);
+  // Sticky "installing…" message: the app quits in a moment. If it is still
+  // alive after INSTALL_STUCK_MS, quitting was blocked and nothing was
+  // installed — drop the message and bring the manual button back.
+  const showInstalling = (info: updater.UpdateInfo) => {
+    setUpdateMsg("새 버전 " + (info?.latestVersion ?? "") + " 설치 중… 잠시 후 다시 켜집니다");
+    window.clearTimeout(installTimer.current);
+    installTimer.current = window.setTimeout(() => {
+      setUpdateMsg("");
+      setManualUpdate(info);
+      setUpdateStuck(true);
+    }, INSTALL_STUCK_MS);
+  };
   const [releaseNotes, setReleaseNotes] = useState<{ version: string; notes: string } | null>(null);
 
   // The event listeners are registered once, so they cannot close over `hosts`.
@@ -251,7 +271,7 @@ export default function App() {
       try {
         const r = await AutoUpdate();
         if (r?.applying) {
-          setUpdateMsg("새 버전 " + (r.info?.latestVersion ?? "") + " 설치 중… 잠시 후 다시 켜집니다");
+          showInstalling(r.info);
         } else if (r?.info?.available) {
           setManualUpdate(r.info);
           setUpdateReason(r.reason ?? "");
@@ -267,13 +287,15 @@ export default function App() {
 
   const applyManualUpdate = async () => {
     if (!manualUpdate) return;
-    if (canInstall) setUpdateMsg("새 버전 " + (manualUpdate.latestVersion ?? "") + " 설치 중… 잠시 후 다시 켜집니다");
+    setUpdateStuck(false);
+    if (canInstall) showInstalling(manualUpdate);
     else showToast("브라우저에서 다운로드 페이지를 엽니다… " + (manualUpdate.latestVersion ?? ""));
     try {
       // Windows: installs and quits; on failure opens the release page and
       // returns the reason. Linux/macOS: opens the release page.
       await ApplyUpdate(manualUpdate);
     } catch (e: any) {
+      window.clearTimeout(installTimer.current);
       setUpdateMsg("");
       showToast(typeof e === "string" ? e : e?.message ?? "업데이트 실패");
     }
@@ -1059,7 +1081,8 @@ export default function App() {
               title={canInstall
                 ? (updateReason ? updateReason + "\n" : "") + "누르면 새 버전을 내려받아 설치하고 다시 켭니다"
                 : "브라우저에서 릴리즈 페이지를 열어 새 버전을 직접 내려받습니다"}>
-              ⬆️ 새 버전 {manualUpdate.latestVersion} — {canInstall ? "지금 업데이트" : "다운로드"}
+              ⬆️ 새 버전 {manualUpdate.latestVersion} —{" "}
+              {updateStuck ? INSTALL_STUCK_NOTE : canInstall ? "지금 업데이트" : "다운로드"}
             </button>
           )}
           <button className="toolbtn" style={{ width: "100%", marginBottom: 6 }}

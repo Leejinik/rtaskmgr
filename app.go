@@ -894,6 +894,13 @@ func (a *App) installUpdate(info updater.UpdateInfo) error {
 		time.Sleep(1500 * time.Millisecond) // let the frontend show "installing…"
 		wruntime.Quit(a.ctx)
 	}()
+	// The installer waits 30 s for this process to exit. If we are still alive
+	// after 45 s, quitting was blocked (e.g. a "discard unsaved changes?" prompt)
+	// and the installer gave up without changing anything: allow another try.
+	time.AfterFunc(45*time.Second, func() {
+		a.updater.Logf("still running 45 s after handing off; install did not happen")
+		a.installing.Store(false)
+	})
 	return nil
 }
 
