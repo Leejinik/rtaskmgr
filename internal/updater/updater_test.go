@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestShouldAutoApplyCaps(t *testing.T) {
@@ -178,5 +179,84 @@ func TestCheckAPIAndFallback(t *testing.T) {
 	dev := New(Config{Owner: "o", Repo: "r", AssetName: "app.exe", CurrentVersion: "dev"})
 	if info, _ := dev.Check(context.Background()); info.Available {
 		t.Fatal("dev must never see updates")
+	}
+}
+
+func TestDownloadStall(t *testing.T) {
+	old := stallTimeout
+	stallTimeout = 300 * time.Millisecond
+	defer func() { stallTimeout = old }()
+
+	good := fakeExe(2<<20, 9)
+	release := make(chan struct{})
+	defer close(release)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/noheaders", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("/stopmid", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(good)))
+		w.Write(good[:len(good)/2])
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	// Slow but moving: total time well over stallTimeout, gaps under it.
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(good)))
+		step := len(good) / 8
+		for i := 0; i < len(good); i += step {
+			w.Write(good[i:min(i+step, len(good))])
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	u := New(Config{Repo: "t", AssetName: "app.exe", CurrentVersion: "v1", ConfigDir: t.TempDir()})
+	ctx := context.Background()
+
+	for _, path := range []string{"/noheaders", "/stopmid"} {
+		d := filepath.Join(t.TempDir(), "app.exe")
+		start := time.Now()
+		err := u.download(ctx, srv.URL+path, d, int64(len(good)), sum(good))
+		if err == nil || !strings.Contains(err.Error(), "stalled") {
+			t.Errorf("%s: want stalled error, got %v", path, err)
+		}
+		if el := time.Since(start); el > 3*time.Second {
+			t.Errorf("%s: took %s, watchdog did not fire", path, el)
+		}
+		if _, err := os.Stat(d + ".part"); err == nil {
+			t.Errorf("%s: .part must be cleaned", path)
+		}
+	}
+	d := filepath.Join(t.TempDir(), "app.exe")
+	if err := u.download(ctx, srv.URL+"/slow", d, int64(len(good)), sum(good)); err != nil {
+		t.Errorf("slow but moving download must succeed: %v", err)
+	}
+}
+
+func TestInstallerAlive(t *testing.T) {
+	var none *Installer
+	if none.Alive() {
+		t.Fatal("nil installer must not be alive")
+	}
+	running := true
+	i := &Installer{alive: func() bool { return running }}
+	if !i.Alive() {
+		t.Fatal("running installer must be alive")
+	}
+	running = false
+	if i.Alive() {
+		t.Fatal("exited installer must not be alive")
+	}
+	if (&Installer{}).Alive() {
+		t.Fatal("installer without a probe must not be alive")
 	}
 }

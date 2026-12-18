@@ -38,6 +38,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,12 +53,36 @@ const (
 	maxAutoTries = 3
 
 	readyTimeout = 15 * time.Second // old app waits this long for the staged exe to say "alive"
+
+	downloadCap = 30 * time.Minute // hard ceiling for one download, however slow
 )
+
+// stallTimeout aborts a download that receives no bytes for this long (no
+// headers, or a body that stops mid-way). A slow but moving download keeps
+// going; a dead one frees the "installing" state quickly. var for tests.
+var stallTimeout = 30 * time.Second
 
 // testBase, when set at link time (-ldflags "-X <module>/internal/updater.testBase=http://127.0.0.1:18765"),
 // replaces both https://api.github.com and https://github.com. Release builds
 // never set it, so a shipped binary cannot be pointed elsewhere.
 var testBase = ""
+
+// testStepDelay, when set at link time (e.g. -X ...updater.testStepDelay=3s),
+// pauses at each update step and writes "test-step: <name>" to update.log, so a
+// test can kill a process at a known point. Release builds never set it.
+var testStepDelay = ""
+
+func testPause(logf func(string, ...any), step string) {
+	if testStepDelay == "" {
+		return
+	}
+	d, err := time.ParseDuration(testStepDelay)
+	if err != nil || d <= 0 {
+		return
+	}
+	logf("test-step: %s (pausing %s)", step, d)
+	time.Sleep(d)
+}
 
 func apiBase() string {
 	if testBase != "" {
@@ -341,19 +366,34 @@ func (u *Updater) Stage(ctx context.Context, info UpdateInfo) (string, error) {
 	if err := u.download(ctx, info.DownloadURL, dst, info.Size, info.SHA256); err != nil {
 		return "", err
 	}
+	testPause(u.Logf, "staged")
 	return dst, nil
 }
 
 // download writes url to dst via dst.part, verifying length and SHA-256.
 func (u *Updater) download(ctx context.Context, url, dst string, wantSize int64, wantSHA string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Watchdog: cancel when no progress for stallTimeout. Armed before the
+	// request so a server that never sends headers is caught too.
+	var stalled atomic.Bool
+	watchdog := time.AfterFunc(stallTimeout, func() { stalled.Store(true); cancel() })
+	defer watchdog.Stop()
+	stallErr := func(err error) error {
+		if stalled.Load() {
+			return fmt.Errorf("download stalled: no data for %s", stallTimeout)
+		}
+		return err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
 	}
-	cli := &http.Client{Timeout: 10 * time.Minute}
+	cli := &http.Client{Timeout: downloadCap}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return err
+		return stallErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -365,13 +405,14 @@ func (u *Updater) download(ctx context.Context, url, dst string, wantSize int64,
 		return err
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), resp.Body)
+	body := &progressReader{r: resp.Body, onData: func() { watchdog.Reset(stallTimeout) }}
+	n, err := io.Copy(io.MultiWriter(f, h), body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return stallErr(err)
 	}
 	fail := func(format string, a ...any) error {
 		_ = os.Remove(tmp)
@@ -395,6 +436,20 @@ func (u *Updater) download(ctx context.Context, url, dst string, wantSize int64,
 	}
 	_ = os.Remove(dst)
 	return os.Rename(tmp, dst)
+}
+
+// progressReader calls onData whenever bytes arrive (feeds the stall watchdog).
+type progressReader struct {
+	r      io.Reader
+	onData func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onData()
+	}
+	return n, err
 }
 
 // looksLikeExe checks the platform magic (MZ on Windows, ELF elsewhere).

@@ -884,7 +884,8 @@ func (a *App) installUpdate(info updater.UpdateInfo) error {
 		a.updater.Logf("install aborted (download/verify): %v", err)
 		return err
 	}
-	if err := a.updater.Launch(staged, info); err != nil {
+	inst, err := a.updater.Launch(staged, info)
+	if err != nil {
 		a.installing.Store(false)
 		a.updater.Logf("install aborted (launch): %v", err)
 		return err
@@ -892,6 +893,15 @@ func (a *App) installUpdate(info updater.UpdateInfo) error {
 	a.updater.Logf("installer is running; quitting %s", a.version)
 	go func() {
 		time.Sleep(1500 * time.Millisecond) // let the frontend show "installing…"
+		// If the installer died meanwhile (killed by an antivirus) or gave up
+		// (this app was frozen past its 30 s wait), nobody would start an app
+		// after we quit. Stay open; the manual badge comes back.
+		if !inst.Alive() {
+			a.updater.Logf("installer is gone before quitting; staying on %s", a.version)
+			a.installing.Store(false)
+			wruntime.EventsEmit(a.ctx, "update:cancelled")
+			return
+		}
 		wruntime.Quit(a.ctx)
 	}()
 	// The installer waits 30 s for this process to exit. If we are still alive

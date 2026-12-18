@@ -5,8 +5,8 @@ package updater
 import "errors"
 
 // Launch is Windows-only; other platforms keep the notify-only flow.
-func (u *Updater) Launch(staged string, info UpdateInfo) error {
-	return errors.New("in-app install is only supported on Windows")
+func (u *Updater) Launch(staged string, info UpdateInfo) (*Installer, error) {
+	return nil, errors.New("in-app install is only supported on Windows")
 }
 
 // RunInstallerIfRequested is a no-op outside Windows.

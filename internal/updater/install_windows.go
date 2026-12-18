@@ -28,21 +28,22 @@ const (
 func InstallSupported() bool { return true }
 
 // Launch starts the staged exe in install mode and waits (up to readyTimeout)
-// until it has written the ready file. Only when Launch returns nil may the
-// caller quit; on error the staged process (if any) has been stopped and the
-// current app should keep running.
+// until it has written the ready file. Only when Launch returns no error may
+// the caller quit, and only while the returned Installer is still Alive; on
+// error the staged process (if any) has been stopped and the current app
+// should keep running.
 //
 // Exactly ONE process is started here. There are no retries that spawn more.
-func (u *Updater) Launch(staged string, info UpdateInfo) error {
+func (u *Updater) Launch(staged string, info UpdateInfo) (*Installer, error) {
 	exePath, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locate exe: %w", err)
+		return nil, fmt.Errorf("locate exe: %w", err)
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
 	if strings.EqualFold(filepath.Clean(exePath), filepath.Clean(staged)) {
-		return errors.New("staged exe is the running exe")
+		return nil, errors.New("staged exe is the running exe")
 	}
 	ready := filepath.Join(filepath.Dir(staged), "ready")
 	_ = os.Remove(ready)
@@ -58,24 +59,47 @@ func (u *Updater) Launch(staged string, info UpdateInfo) error {
 	)
 	cmd.Dir = filepath.Dir(staged)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start installer: %w", err)
+		return nil, fmt.Errorf("start installer: %w", err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	// Keep our own handle to the process: Alive() asks the OS through it, and
+	// holding it means the PID cannot be reused by another process meanwhile.
+	h, herr := syscall.OpenProcess(synchronize, false, uint32(cmd.Process.Pid))
+	done := make(chan struct{})
+	var waitErr error
+	go func() { waitErr = cmd.Wait(); close(done) }()
+	inst := &Installer{alive: func() bool {
+		if herr != nil { // no handle: fall back to what Wait has seen so far
+			select {
+			case <-done:
+				return false
+			default:
+				return true
+			}
+		}
+		ev, err := syscall.WaitForSingleObject(h, 0)
+		return err == nil && ev == waitTimeout
+	}}
+	closeHandle := func() {
+		if herr == nil {
+			_ = syscall.CloseHandle(h)
+		}
+	}
 
 	deadline := time.Now().Add(readyTimeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(ready); err == nil {
-			return nil // installer is alive and waiting for us to exit
+			return inst, nil // installer is alive and waiting for us to exit (handle stays open until we quit)
 		}
 		select {
-		case err := <-exited:
-			return fmt.Errorf("installer exited before it was ready: %v", err)
+		case <-done:
+			closeHandle()
+			return nil, fmt.Errorf("installer exited before it was ready: %v", waitErr)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	_ = cmd.Process.Kill()
-	return errors.New("installer did not report ready in time")
+	closeHandle()
+	return nil, errors.New("installer did not report ready in time")
 }
 
 // RunInstallerIfRequested must be the FIRST call in main(). It returns true
@@ -92,6 +116,7 @@ func RunInstallerIfRequested(version string) bool {
 		return false
 	}
 	logf := func(format string, args ...any) { appendLog(a.configDir, "installer: "+format, args...) }
+	testPause(logf, "before-ready")
 	if a.readyFile != "" {
 		_ = os.WriteFile(a.readyFile, []byte(version), 0644)
 	}
@@ -115,6 +140,7 @@ func RunInstallerIfRequested(version string) bool {
 		return true
 	}
 
+	testPause(logf, "waiting-old")
 	if a.waitPID > 0 {
 		exited, err := waitForExit(a.waitPID, waitOldExit)
 		if err != nil {
@@ -146,6 +172,7 @@ func RunInstallerIfRequested(version string) bool {
 		_ = os.Remove(tmp)
 		return restartOld("copy new exe next to target: " + err.Error())
 	}
+	testPause(logf, "copied")
 	var renameErr error
 	for i := 1; i <= replaceTries; i++ {
 		if renameErr = os.Rename(tmp, a.target); renameErr == nil {
@@ -159,6 +186,7 @@ func RunInstallerIfRequested(version string) bool {
 		return restartOld("replace target: " + renameErr.Error())
 	}
 	logf("replaced %s with %s", a.target, version)
+	testPause(logf, "replaced")
 	if err := startDetached(a.target, FlagUpdated); err != nil {
 		logf("start new app: %v", err)
 		return true
