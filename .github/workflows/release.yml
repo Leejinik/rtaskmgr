@@ -54,11 +54,14 @@ jobs:
           if (-not (Test-Path "build/bin/rtaskmgr.exe")) {
             throw "build/bin/rtaskmgr.exe not produced"
           }
+          # Windows asset is rtm.exe: an exe named *taskmgr* is quarantined by
+          # Bitdefender when the auto-update replaces it (see app.go releaseAssetName).
+          Move-Item build/bin/rtaskmgr.exe build/bin/rtm.exe
 
       - uses: actions/upload-artifact@v4
         with:
           name: rtaskmgr-windows
-          path: build/bin/rtaskmgr.exe
+          path: build/bin/rtm.exe
           if-no-files-found: error
 
   build-linux:
@@ -211,7 +214,7 @@ jobs:
           name: ${{ github.ref_name }}
           body_path: release-notes.md
           files: |
-            dist/rtaskmgr.exe
+            dist/rtm.exe
             dist/rtaskmgr-linux-amd64
             dist/rtaskmgr-macos-universal.zip
           draft: false

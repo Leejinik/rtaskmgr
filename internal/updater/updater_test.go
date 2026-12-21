@@ -260,3 +260,21 @@ func TestInstallerAlive(t *testing.T) {
 		t.Fatal("installer without a probe must not be alive")
 	}
 }
+
+func TestStageNames(t *testing.T) {
+	def := New(Config{Repo: "rtaskmgr", AssetName: "rtaskmgr.exe"})
+	if got := filepath.Base(def.StageDir()); got != "rtaskmgr-update" {
+		t.Errorf("default StageDir = %q", got)
+	}
+	if got := def.stagedFileName(); got != "rtaskmgr.exe" {
+		t.Errorf("default staged name = %q", got)
+	}
+	// With StageName the exe never runs from %TEMP% under the app's own name.
+	cus := New(Config{Repo: "rtaskmgr", AssetName: "rtaskmgr.exe", StageName: "rtm-update"})
+	if got := filepath.Base(cus.StageDir()); got != "rtm-update" {
+		t.Errorf("StageName StageDir = %q", got)
+	}
+	if got := cus.stagedFileName(); got != "rtm-update.exe" {
+		t.Errorf("StageName staged name = %q", got)
+	}
+}

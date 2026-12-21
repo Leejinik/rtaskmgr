@@ -137,12 +137,19 @@ type AutoUpdateResult struct {
 // Config carries every per-app difference.
 type Config struct {
 	Owner, Repo, AssetName, CurrentVersion, ConfigDir string
+	// StageName, when set, names the %TEMP% staging folder (<StageName>) and
+	// the downloaded exe (<StageName>.exe) instead of <Repo>-update and the
+	// asset name. Use it when the app's own exe name, started from %TEMP%,
+	// draws antivirus behaviour detection (rtaskmgr.exe looks like taskmgr.exe:
+	// Bitdefender ATC quarantined the whole update on 2026-12-21).
+	StageName string
 }
 
 type Updater struct {
 	owner          string
 	repo           string
 	assetName      string
+	stageName      string
 	currentVersion string
 	configDir      string
 	httpClient     *http.Client
@@ -154,6 +161,7 @@ func New(c Config) *Updater {
 		owner:          c.Owner,
 		repo:           c.Repo,
 		assetName:      c.AssetName,
+		stageName:      c.StageName,
 		currentVersion: c.CurrentVersion,
 		configDir:      c.ConfigDir,
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
@@ -345,9 +353,21 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
-// StageDir is where the new exe is downloaded: %TEMP%\<repo>-update.
+// StageDir is where the new exe is downloaded: %TEMP%\<repo>-update, or
+// %TEMP%\<StageName> when Config.StageName is set.
 func (u *Updater) StageDir() string {
+	if u.stageName != "" {
+		return filepath.Join(os.TempDir(), u.stageName)
+	}
 	return filepath.Join(os.TempDir(), u.repo+"-update")
+}
+
+// stagedFileName is the downloaded exe's name inside StageDir.
+func (u *Updater) stagedFileName() string {
+	if u.stageName != "" {
+		return u.stageName + filepath.Ext(u.assetName)
+	}
+	return filepath.Base(u.assetName)
 }
 
 // Stage downloads the release asset into StageDir and verifies it. It returns
@@ -362,7 +382,7 @@ func (u *Updater) Stage(ctx context.Context, info UpdateInfo) (string, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(dir, filepath.Base(u.assetName))
+	dst := filepath.Join(dir, u.stagedFileName())
 	if err := u.download(ctx, info.DownloadURL, dst, info.Size, info.SHA256); err != nil {
 		return "", err
 	}

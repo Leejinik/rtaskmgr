@@ -139,6 +139,9 @@ func (a *App) startup(ctx context.Context) {
 		AssetName:      releaseAssetName(),
 		CurrentVersion: a.version,
 		ConfigDir:      cfgDir,
+		// Keep "taskmgr" out of every exe the update runs or writes (see
+		// releaseAssetName); the staging folder follows suit.
+		StageName: "rtm-update",
 	})
 	if exe, err := os.Executable(); err == nil {
 		a.updater.CleanupLeftovers(exe)
@@ -159,7 +162,12 @@ func releaseAssetName() string {
 		// One universal .app (Intel + Apple Silicon), zipped by the macOS job.
 		return "rtaskmgr-macos-universal.zip"
 	default:
-		return "rtaskmgr.exe"
+		// Not rtaskmgr.exe: Bitdefender ATC treats an exe whose name contains
+		// "taskmgr" (it mimics Windows' taskmgr.exe) being replaced by an update
+		// as malware and quarantines the whole update. Measured 2026-12-21 on the
+		// tester PC: rtaskmgr.exe and xtaskmgr.exe quarantined, the same build
+		// named rtool.exe updated fine.
+		return "rtm.exe"
 	}
 }
 
@@ -870,10 +878,28 @@ func (a *App) openReleasePage(info updater.UpdateInfo) {
 	wruntime.BrowserOpenURL(a.ctx, url)
 }
 
+// exeNameDrawsAV reports whether the running exe's file name contains
+// "taskmgr" (e.g. an rtaskmgr.exe downloaded before the asset was renamed).
+func exeNameDrawsAV() (string, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+	name := filepath.Base(exe)
+	return name, strings.Contains(strings.ToLower(name), "taskmgr")
+}
+
 // installUpdate stages and verifies the new exe, starts it in install mode,
 // and quits this app once the installer confirms it is alive. Single-flight:
 // a second call while one is running returns an error.
 func (a *App) installUpdate(info updater.UpdateInfo) error {
+	if name, bad := exeNameDrawsAV(); bad {
+		// Replacing an exe named *taskmgr* gets the whole update quarantined by
+		// Bitdefender (see releaseAssetName). Do not try; the callers fall back
+		// to the manual badge / the release page, where rtm.exe is offered.
+		a.updater.Logf("install %s → %s skipped: exe name %s contains taskmgr", a.version, info.LatestVersion, name)
+		return fmt.Errorf("실행 파일 이름(%s)에 taskmgr이 들어 있어 백신이 업데이트를 막습니다. 릴리즈에서 rtm.exe를 받아 쓰세요", name)
+	}
 	if !a.installing.CompareAndSwap(false, true) {
 		return errors.New("이미 업데이트를 설치하는 중입니다")
 	}

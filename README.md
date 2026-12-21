@@ -85,7 +85,8 @@ bash scripts/build-sampler.sh   # 또는: pwsh scripts/build-sampler.ps1
 wails build                     # 개발: wails dev
 ```
 
-산출물: `build/bin/rtaskmgr.exe`
+산출물: `build/bin/rtaskmgr.exe` (릴리즈에서는 `rtm.exe`로 이름을 바꿔 올린다. 이름에 `taskmgr`이 들어간
+exe는 자동 업데이트로 교체될 때 Bitdefender가 악성으로 보고 격리한다 — 2026-12-21 테스터 PC 실측)
 
 (샘플러 산출물 `internal/agent/sampler-linux-amd64`는 git에 커밋돼 있으므로 CI에는
 이 단계가 없다. `cmd/sampler`를 고쳤을 때만 다시 돌려 커밋하면 된다.)
