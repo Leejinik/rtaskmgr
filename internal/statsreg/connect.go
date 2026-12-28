@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -126,16 +127,45 @@ func options(ctx context.Context, q queryer, query string) ([]Option, error) {
 	}
 	return out, rows.Err()
 }
+
+var errCatalogNotUnique = errors.New("필수 카탈로그가 없거나 중복입니다")
+
 func uniqueID(ctx context.Context, q queryer, query string) (int64, error) {
 	opts, e := options(ctx, q, query)
 	if e != nil {
 		return 0, e
 	}
 	if len(opts) != 1 {
-		return 0, fmt.Errorf("필수 카탈로그가 없거나 중복입니다: %s", query)
+		return 0, fmt.Errorf("%w: %s", errCatalogNotUnique, query)
 	}
 	return opts[0].ID, nil
 }
+
+// Driver lookups, tried in order. The driver's name is translated by the
+// installer (a Japanese install calls it 「MK119 v10 システムステータス」), so the
+// English name only matches ko/en installs. The fallback finds the driver by
+// what it collects — the one live driver whose checkpoints read liz.stats.*
+// keys — which no translation touches.
+var statsDriverQueries = []string{
+	"SELECT id,name FROM support_device_driver WHERE name='MK119 v10 System Stats' AND flag=1",
+	"SELECT d.id,d.name FROM support_device_driver d WHERE d.flag=1 AND EXISTS (SELECT 1 FROM support_checkpoint c WHERE c.support_device_driver_id=d.id AND c.enable_to_use=1 AND COALESCE(c.request_command,c.driver_code,'') LIKE 'liz.stats.%')",
+}
+
+func findStatsDriver(ctx context.Context, db queryer) (int64, error) {
+	var last error
+	for _, q := range statsDriverQueries {
+		id, e := uniqueID(ctx, db, q)
+		if e == nil {
+			return id, nil
+		}
+		if !errors.Is(e, errCatalogNotUnique) {
+			return 0, e
+		}
+		last = e
+	}
+	return 0, last
+}
+
 func loadCatalog(ctx context.Context, db queryer) (catalog, error) {
 	var c catalog
 	var e error
@@ -147,7 +177,7 @@ func loadCatalog(ctx context.Context, db queryer) (catalog, error) {
 	if e != nil {
 		return c, e
 	}
-	c.DriverID, e = uniqueID(ctx, db, "SELECT id,name FROM support_device_driver WHERE name='MK119 v10 System Stats' AND flag=1")
+	c.DriverID, e = findStatsDriver(ctx, db)
 	if e != nil {
 		return c, e
 	}
